@@ -123,12 +123,56 @@ func attributesNeedUTF8Sanitization(attributes pcommon.Map) bool {
 			needsSanitization = true
 			break
 		}
-		if v.Type() == pcommon.ValueTypeStr && !utf8.ValidString(v.Str()) {
+		if valueNeedsUTF8Sanitization(v) {
 			needsSanitization = true
 			break
 		}
 	}
 	return needsSanitization
+}
+
+// valueNeedsUTF8Sanitization reports whether a value contains a string with
+// invalid UTF-8, looking inside slice and map values as well as at the top
+// level string type.
+func valueNeedsUTF8Sanitization(v pcommon.Value) bool {
+	switch v.Type() {
+	case pcommon.ValueTypeStr:
+		return !utf8.ValidString(v.Str())
+	case pcommon.ValueTypeSlice:
+		for _, e := range v.Slice().All() {
+			if valueNeedsUTF8Sanitization(e) {
+				return true
+			}
+		}
+	case pcommon.ValueTypeMap:
+		for _, val := range v.Map().All() {
+			if valueNeedsUTF8Sanitization(val) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sanitizeValue converts every string with invalid UTF-8 inside a value to a
+// bytes value holding the same raw bytes, recursing into slice and map
+// values, matching what sanitizeAttributes does for a top level string.
+func sanitizeValue(v pcommon.Value) {
+	switch v.Type() {
+	case pcommon.ValueTypeStr:
+		if !utf8.ValidString(v.Str()) {
+			sanitized := []byte(v.Str())
+			v.SetEmptyBytes().Append(sanitized...)
+		}
+	case pcommon.ValueTypeSlice:
+		for _, e := range v.Slice().All() {
+			sanitizeValue(e)
+		}
+	case pcommon.ValueTypeMap:
+		for _, val := range v.Map().All() {
+			sanitizeValue(val)
+		}
+	}
 }
 
 func preserveInvalidString(attributes pcommon.Map, key, value string) {
@@ -170,10 +214,7 @@ func sanitizeAttributes(attributes pcommon.Map) {
 			invalidKeys[k] = v
 		}
 
-		if v.Type() == pcommon.ValueTypeStr && !utf8.ValidString(v.Str()) {
-			sanitized := []byte(v.Str())
-			v.SetEmptyBytes().Append(sanitized...)
-		}
+		sanitizeValue(v)
 		return true
 	})
 

@@ -193,6 +193,74 @@ func TestUTF8Sanitizer_SanitizesSpanAttributes(t *testing.T) {
 	}
 }
 
+func TestUTF8Sanitizer_SanitizesNestedAttributeValues(t *testing.T) {
+	tests := []struct {
+		name  string
+		build func(attrs pcommon.Map)
+		want  func(t *testing.T, value pcommon.Value)
+	}{
+		{
+			name: "invalid string inside a slice value",
+			build: func(attrs pcommon.Map) {
+				attrs.PutEmptySlice("key").AppendEmpty().SetStr(invalidUTF8())
+			},
+			want: func(t *testing.T, value pcommon.Value) {
+				require.Equal(t, pcommon.ValueTypeSlice, value.Type())
+				elem := value.Slice().At(0)
+				require.Equal(t, getBytesValueFromString(invalidUTF8()), elem)
+			},
+		},
+		{
+			name: "invalid string inside a map value",
+			build: func(attrs pcommon.Map) {
+				attrs.PutEmptyMap("key").PutStr("nested", invalidUTF8())
+			},
+			want: func(t *testing.T, value pcommon.Value) {
+				require.Equal(t, pcommon.ValueTypeMap, value.Type())
+				nested, ok := value.Map().Get("nested")
+				require.True(t, ok)
+				require.Equal(t, getBytesValueFromString(invalidUTF8()), nested)
+			},
+		},
+		{
+			name: "valid strings inside a slice value are untouched",
+			build: func(attrs pcommon.Map) {
+				attrs.PutEmptySlice("key").AppendEmpty().SetStr("value")
+			},
+			want: func(t *testing.T, value pcommon.Value) {
+				require.Equal(t, pcommon.ValueTypeSlice, value.Type())
+				require.Equal(t, "value", value.Slice().At(0).Str())
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			traces := ptrace.NewTraces()
+			attrs := traces.
+				ResourceSpans().
+				AppendEmpty().
+				ScopeSpans().
+				AppendEmpty().
+				Spans().
+				AppendEmpty().
+				Attributes()
+			test.build(attrs)
+			sanitized := NewUTF8Sanitizer()(traces)
+			value, ok := sanitized.
+				ResourceSpans().
+				At(0).
+				ScopeSpans().
+				At(0).
+				Spans().
+				At(0).
+				Attributes().
+				Get("key")
+			require.True(t, ok)
+			test.want(t, value)
+		})
+	}
+}
+
 func TestUTF8Sanitizer_SanitizesSpanEventAttributes(t *testing.T) {
 	tests := utf8EncodingTests
 	for _, test := range tests {
